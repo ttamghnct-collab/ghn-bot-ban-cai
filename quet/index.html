@@ -38,12 +38,14 @@
   .send button { width:100%; max-width:520px; display:block; margin:0 auto; height:52px; border:0; border-radius:14px; background:var(--teal); color:#fff; font-size:16px; font-weight:700; }
   .send button:disabled { background:#2E3836; color:var(--sub); }
   .note { font-size:12px; color:var(--sub); margin:8px 2px 0; }
+  .sub { font-size:13px; color:var(--teal2); margin:-4px 2px 10px; font-weight:600; }
+  .hide { display:none !important; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <h1>📷 Máy quét GHN-BOT</h1>
+    <h1 id="title">📷 Máy quét GHN-BOT</h1>
     <span class="badge" id="engine">…</span>
   </header>
   <div class="seg" id="seg">
@@ -51,6 +53,7 @@
     <button data-mode="cht">Hàng thường</button>
     <button data-mode="dc">Tra địa chỉ</button>
   </div>
+  <div class="sub hide" id="sub"></div>
   <div class="cam">
     <video id="video" playsinline muted autoplay></video>
     <div class="frame" id="frame"></div>
@@ -70,14 +73,28 @@
 <script>
 (() => {
   const tg = window.Telegram && window.Telegram.WebApp;
+  // Trạm trung chuyển (Cloudflare) – máy quét mở TRONG NHÓM gửi mã lên đây, bot trên máy tính tự lấy về.
+  const qs = new URLSearchParams(location.search);
+  const RELAY = (qs.get("r") || "https://ghn-tram.tamaesac.workers.dev").replace(/\/+$/, "");
   const MODES = {
-    cck: { title: "Chuyển cồng kềnh", re: /^VNGH\d{11}$/, max: 50, note: "Chỉ nhận đơn TikTok Shop (VNGH…). Bot KHÔNG in lại vận đơn." },
-    cht: { title: "Chuyển hàng thường", re: /^VNGH\d{11}$/, max: 50, note: "Chỉ nhận đơn TikTok Shop (VNGH…). Bot KHÔNG in lại vận đơn." },
-    dc:  { title: "Tra địa chỉ", re: /^[A-Z0-9]{6,40}$/, max: 5, note: "Tối đa 5 mã mỗi lần. Bot gửi địa chỉ người nhận + ảnh." }
+    g:   { title: "Gán đơn", icon: "📦", re: /^(G[A-Z0-9]{7}|VNGH\d{11})$/, max: 50, note: "Mã GHN (G…) hoặc TikTok (VNGH…). Tối đa 50 mã mỗi lần." },
+    in:  { title: "In vận đơn", icon: "🖨️", re: /^[A-Z0-9][A-Z0-9_\-]{5,39}$/, max: 50, note: "Tối đa 50 mã mỗi lần. Bot in ngay trên máy in của bưu cục." },
+    rd:  { title: "Rã dư", icon: "🔄", re: /^[A-Z0-9][A-Z0-9_\-]{3,39}$/, max: 50, note: "Tối đa 50 mã. Bot rã dư vào kiện đang rã." },
+    kt:  { title: "Kiểm tra đơn", icon: "🔎", re: /^[A-Z0-9][A-Z0-9_\-]{5,39}$/, max: 5, note: "Tối đa 5 mã. Bot gửi ảnh thông tin từng đơn." },
+    cck: { title: "Chuyển cồng kềnh", icon: "📦", re: /^VNGH\d{11}$/, max: 50, note: "Chỉ nhận đơn TikTok Shop (VNGH…). Bot KHÔNG in lại vận đơn." },
+    cht: { title: "Chuyển hàng thường", icon: "📦", re: /^VNGH\d{11}$/, max: 50, note: "Chỉ nhận đơn TikTok Shop (VNGH…). Bot KHÔNG in lại vận đơn." },
+    dc:  { title: "Tra địa chỉ", icon: "📍", re: /^[A-Z0-9]{6,40}$/, max: 5, note: "Tối đa 5 mã mỗi lần. Bot gửi địa chỉ người nhận + ảnh." }
   };
+  const TABS = ["cck", "cht", "dc"];
   const $ = (id) => document.getElementById(id);
-  let mode = new URLSearchParams(location.search).get("mode");
+  // Mở từ nút trong NHÓM: start_param = <lệnh>_<nhóm>_<chủ đề>_<người>_<tin>_<thêm>_b<bot>
+  const sp = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || qs.get("tgWebAppStartParam") || "";
+  const spm = sp.match(/^(g|in|rd|kt|dc|cck|cht)_-?\d+_\d+_\d+_\d+_([A-Za-z0-9]+)_b\d+$/);
+  const relayMode = !!spm;
+  let mode = spm ? spm[1] : qs.get("mode");
   if (!MODES[mode]) mode = "cck";
+  const extra = spm ? (spm[2] === "x" ? "" : spm[2]) : (qs.get("x") || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 20);
+  let sending = false;
   let codes = [];
   let lastHit = { code: "", t: 0 };
   let track = null, torchOn = false;
@@ -88,6 +105,12 @@
   function setStatus(text, cls) { const s = $("status"); s.textContent = text; s.className = "status" + (cls ? " " + cls : ""); }
   function render() {
     const m = MODES[mode];
+    const fixed = relayMode || !TABS.includes(mode);           // mở cho 1 lệnh cố định -> ẩn các nút chọn chế độ
+    $("seg").classList.toggle("hide", fixed);
+    $("title").textContent = fixed ? `${m.icon} ${m.title}` : "📷 Máy quét GHN-BOT";
+    const sub = mode === "in" && extra.toLowerCase() === "a5" ? "Khổ giấy A5"
+              : mode === "g" && /^\d{6,8}$/.test(extra) ? `Gán cho mã NV ${extra}` : "";
+    $("sub").textContent = sub; $("sub").classList.toggle("hide", !sub);
     document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.mode === mode));
     $("note").textContent = m.note;
     $("count").textContent = codes.length;
@@ -99,11 +122,11 @@
       del.onclick = () => { codes = codes.filter(x => x !== c); render(); };
       li.append(span, del); ul.append(li);
     });
-    const label = codes.length ? `${m.title}: gửi ${codes.length} mã cho bot` : "Chưa có mã nào";
-    $("sendbtn").textContent = label; $("sendbtn").disabled = !codes.length;
+    const label = sending ? "Đang gửi…" : codes.length ? `${m.title}: gửi ${codes.length} mã cho bot` : "Chưa có mã nào";
+    $("sendbtn").textContent = label; $("sendbtn").disabled = !codes.length || sending;
     if (tg && tg.MainButton) {
       tg.MainButton.setText(label);
-      if (codes.length) { tg.MainButton.show(); tg.MainButton.enable(); } else { tg.MainButton.hide(); }
+      if (codes.length) { tg.MainButton.show(); sending ? tg.MainButton.disable() : tg.MainButton.enable(); } else { tg.MainButton.hide(); }
       $("sendbtn").style.display = "none";
     }
   }
@@ -136,18 +159,39 @@
   $("manual").addEventListener("keydown", e => { if (e.key === "Enter") { $("add").click(); } });
   $("clear").onclick = () => { codes = []; render(); setStatus("Đã xoá danh sách"); };
   document.querySelectorAll("#seg button").forEach(b => b.onclick = () => {
-    if (b.dataset.mode === mode) return;
+    if (b.dataset.mode === mode || sending) return;
     mode = b.dataset.mode;
     codes = codes.filter(c => MODES[mode].re.test(c)).slice(0, MODES[mode].max);
     render(); setStatus(`Chế độ: ${MODES[mode].title}`);
   });
 
   // ---------- gửi cho bot ----------
+  async function sendRelay() {                    // mở trong NHÓM: gửi lên trạm, bot lấy về rồi trả lời trong nhóm
+    sending = true; render(); setStatus("Đang gửi cho bot…");
+    if (tg && tg.MainButton && tg.MainButton.showProgress) tg.MainButton.showProgress(false);
+    const body = JSON.stringify({ init: (tg && tg.initData) || "", codes, nonce: Date.now().toString(36) + Math.random().toString(36).slice(2, 8) });
+    window.__lastSend = body;
+    let err = "";
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+      const r = await fetch(RELAY + "/scan", { method: "POST", headers: { "content-type": "text/plain" }, body, signal: ctl.signal });
+      clearTimeout(t);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) err = d.err || ("Lỗi " + r.status);
+    } catch (e) { err = "Không kết nối được trạm – kiểm tra mạng rồi bấm Gửi lại"; }
+    if (tg && tg.MainButton && tg.MainButton.hideProgress) tg.MainButton.hideProgress();
+    sending = false;
+    if (err) { render(); setStatus("✗ " + err, "err"); beep(false); return; }
+    const n = codes.length; codes = []; render();
+    setStatus(`✓ Đã gửi ${n} mã – xem kết quả trong nhóm`, "ok"); beep(true);
+    setTimeout(() => { try { tg && tg.close(); } catch (e) {} }, 900);
+  }
   function send() {
-    if (!codes.length) return;
-    const data = JSON.stringify({ mode, codes });
+    if (!codes.length || sending) return;
+    if (relayMode) return sendRelay();
+    const data = JSON.stringify({ mode, codes, x: extra });
     window.__lastSend = data;                       // để kiểm thử ngoài Telegram
-    if (tg && tg.sendData) { tg.sendData(data); }   // Telegram gửi về bot rồi tự đóng máy quét
+    if (tg && tg.sendData) { tg.sendData(data); }   // chat riêng: Telegram gửi về bot rồi tự đóng máy quét
     else { setStatus("Đã tạo dữ liệu gửi (đang chạy ngoài Telegram)", "ok"); }
   }
   $("sendbtn").onclick = send;
@@ -233,7 +277,7 @@
     catch (e) { setStatus("Máy này không bật đèn được từ trình quét", "err"); }
   };
 
-  window.__scanner = { addCode, get codes() { return codes.slice(); }, get mode() { return mode; } };   // cho kiểm thử
+  window.__scanner = { addCode, send, get codes() { return codes.slice(); }, get mode() { return mode; }, relayMode, extra };   // cho kiểm thử
   start();
 })();
 </script>
