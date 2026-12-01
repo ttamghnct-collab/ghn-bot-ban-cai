@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Máy quét GHN-BOT</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { --teal:#2E7F79; --teal2:#3EA29A; --ink:#121414; --card:#1C2120; --text:#F2F5F4; --sub:#A9B4B1; --err:#FF6B6B; --ok:#4ADE80; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin:0; background:var(--ink); color:var(--text); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width:520px; margin:0 auto; padding:12px 14px 120px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; }
+  h1 { font-size:17px; margin:0; }
+  .badge { font-size:12px; color:var(--sub); }
+  .seg { display:flex; gap:6px; background:var(--card); padding:4px; border-radius:14px; margin-bottom:10px; }
+  .seg button { flex:1; border:0; border-radius:10px; padding:10px 6px; font-size:13px; font-weight:600; background:transparent; color:var(--sub); }
+  .seg button.on { background:var(--teal); color:#fff; }
+  .cam { position:relative; width:100%; aspect-ratio: 4 / 3; background:#000; border-radius:18px; overflow:hidden; }
+  video { width:100%; height:100%; object-fit:cover; display:block; }
+  .frame { position:absolute; left:8%; right:8%; top:30%; bottom:30%; border:3px solid var(--teal2); border-radius:14px; box-shadow:0 0 0 9999px rgba(0,0,0,.35); transition:border-color .15s; }
+  .frame.hit { border-color: var(--ok); }
+  .tools { position:absolute; right:10px; top:10px; display:flex; gap:8px; }
+  .tools button { width:44px; height:44px; border-radius:12px; border:0; background:rgba(0,0,0,.55); color:#fff; font-size:18px; }
+  .status { margin:10px 2px; font-size:14px; color:var(--sub); min-height:20px; }
+  .status.err { color:var(--err); } .status.ok { color:var(--ok); }
+  .manual { display:flex; gap:8px; margin-bottom:12px; }
+  .manual input { flex:1; height:44px; border-radius:12px; border:1px solid #2E3836; background:var(--card); color:var(--text); padding:0 12px; font-size:15px; text-transform:uppercase; }
+  .manual input::placeholder { text-transform:none; color:var(--sub); }
+  .manual button { height:44px; padding:0 16px; border-radius:12px; border:0; background:var(--card); color:var(--text); font-weight:600; border:1px solid #2E3836; }
+  .listhead { display:flex; justify-content:space-between; align-items:center; margin:4px 2px 8px; font-size:14px; }
+  .listhead b { color:var(--teal2); }
+  .listhead button { border:0; background:none; color:var(--sub); font-size:13px; text-decoration:underline; }
+  ul { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
+  li { display:flex; align-items:center; justify-content:space-between; background:var(--card); border-radius:12px; padding:10px 12px; font-family: ui-monospace, Consolas, monospace; font-size:15px; }
+  li button { border:0; background:none; color:var(--sub); font-size:18px; width:36px; height:32px; }
+  .send { position:fixed; left:0; right:0; bottom:0; padding:12px 14px 18px; background:linear-gradient(transparent, var(--ink) 30%); }
+  .send button { width:100%; max-width:520px; display:block; margin:0 auto; height:52px; border:0; border-radius:14px; background:var(--teal); color:#fff; font-size:16px; font-weight:700; }
+  .send button:disabled { background:#2E3836; color:var(--sub); }
+  .note { font-size:12px; color:var(--sub); margin:8px 2px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>📷 Máy quét GHN-BOT</h1>
+    <span class="badge" id="engine">…</span>
+  </header>
+  <div class="seg" id="seg">
+    <button data-mode="cck">Cồng kềnh</button>
+    <button data-mode="cht">Hàng thường</button>
+    <button data-mode="dc">Tra địa chỉ</button>
+  </div>
+  <div class="cam">
+    <video id="video" playsinline muted autoplay></video>
+    <div class="frame" id="frame"></div>
+    <div class="tools"><button id="torch" aria-label="Bật/tắt đèn" title="Đèn">🔦</button></div>
+  </div>
+  <div class="status" id="status">Đang mở camera…</div>
+  <div class="manual">
+    <input id="manual" placeholder="Gõ tay mã đơn (nếu không quét được)" autocomplete="off" autocapitalize="characters">
+    <button id="add">Thêm</button>
+  </div>
+  <div class="listhead"><span>Đã quét: <b id="count">0</b> mã</span><button id="clear">Xoá hết</button></div>
+  <ul id="list"></ul>
+  <p class="note" id="note"></p>
+</div>
+<div class="send"><button id="sendbtn" disabled>Gửi cho bot</button></div>
+
+<script>
+(() => {
+  const tg = window.Telegram && window.Telegram.WebApp;
+  const MODES = {
+    cck: { title: "Chuyển cồng kềnh", re: /^VNGH\d{11}$/, max: 50, note: "Chỉ nhận đơn TikTok Shop (VNGH…). Bot KHÔNG in lại vận đơn." },
+    cht: { title: "Chuyển hàng thường", re: /^VNGH\d{11}$/, max: 50, note: "Chỉ nhận đơn TikTok Shop (VNGH…). Bot KHÔNG in lại vận đơn." },
+    dc:  { title: "Tra địa chỉ", re: /^[A-Z0-9]{6,40}$/, max: 5, note: "Tối đa 5 mã mỗi lần. Bot gửi địa chỉ người nhận + ảnh." }
+  };
+  const $ = (id) => document.getElementById(id);
+  let mode = new URLSearchParams(location.search).get("mode");
+  if (!MODES[mode]) mode = "cck";
+  let codes = [];
+  let lastHit = { code: "", t: 0 };
+  let track = null, torchOn = false;
+
+  if (tg) { tg.ready(); tg.expand(); }
+
+  // ---------- giao diện ----------
+  function setStatus(text, cls) { const s = $("status"); s.textContent = text; s.className = "status" + (cls ? " " + cls : ""); }
+  function render() {
+    const m = MODES[mode];
+    document.querySelectorAll("#seg button").forEach(b => b.classList.toggle("on", b.dataset.mode === mode));
+    $("note").textContent = m.note;
+    $("count").textContent = codes.length;
+    const ul = $("list"); ul.innerHTML = "";
+    codes.slice().reverse().forEach(c => {
+      const li = document.createElement("li");
+      const span = document.createElement("span"); span.textContent = c;
+      const del = document.createElement("button"); del.textContent = "✕"; del.setAttribute("aria-label", "Xoá " + c);
+      del.onclick = () => { codes = codes.filter(x => x !== c); render(); };
+      li.append(span, del); ul.append(li);
+    });
+    const label = codes.length ? `${m.title}: gửi ${codes.length} mã cho bot` : "Chưa có mã nào";
+    $("sendbtn").textContent = label; $("sendbtn").disabled = !codes.length;
+    if (tg && tg.MainButton) {
+      tg.MainButton.setText(label);
+      if (codes.length) { tg.MainButton.show(); tg.MainButton.enable(); } else { tg.MainButton.hide(); }
+      $("sendbtn").style.display = "none";
+    }
+  }
+  function beep(ok) {
+    try {
+      const a = new (window.AudioContext || window.webkitAudioContext)();
+      const o = a.createOscillator(), g = a.createGain();
+      o.frequency.value = ok ? 1200 : 300; g.gain.value = 0.08; o.connect(g); g.connect(a.destination);
+      o.start(); setTimeout(() => { o.stop(); a.close(); }, ok ? 90 : 220);
+    } catch (e) {}
+    try { tg && tg.HapticFeedback && tg.HapticFeedback.notificationOccurred(ok ? "success" : "error"); } catch (e) {}
+  }
+
+  // ---------- thêm mã ----------
+  function addCode(raw, fromCamera) {
+    const c = String(raw || "").trim().toUpperCase().replace(/\s+/g, "");
+    if (!c) return;
+    const now = Date.now();
+    if (fromCamera && c === lastHit.code && now - lastHit.t < 2500) return;   // cùng mã vẫn trong khung -> bỏ qua
+    lastHit = { code: c, t: now };
+    const m = MODES[mode];
+    if (!m.re.test(c)) { setStatus(`✗ ${c} không hợp lệ cho "${m.title}"`, "err"); beep(false); return; }
+    if (codes.includes(c)) { setStatus(`• ${c} đã có trong danh sách`); return; }
+    if (codes.length >= m.max) { setStatus(`Tối đa ${m.max} mã mỗi lần – gửi bớt rồi quét tiếp`, "err"); beep(false); return; }
+    codes.push(c); render();
+    setStatus(`✓ ${c}`, "ok"); beep(true);
+    $("frame").classList.add("hit"); setTimeout(() => $("frame").classList.remove("hit"), 250);
+  }
+  $("add").onclick = () => { addCode($("manual").value, false); $("manual").value = ""; };
+  $("manual").addEventListener("keydown", e => { if (e.key === "Enter") { $("add").click(); } });
+  $("clear").onclick = () => { codes = []; render(); setStatus("Đã xoá danh sách"); };
+  document.querySelectorAll("#seg button").forEach(b => b.onclick = () => {
+    if (b.dataset.mode === mode) return;
+    mode = b.dataset.mode;
+    codes = codes.filter(c => MODES[mode].re.test(c)).slice(0, MODES[mode].max);
+    render(); setStatus(`Chế độ: ${MODES[mode].title}`);
+  });
+
+  // ---------- gửi cho bot ----------
+  function send() {
+    if (!codes.length) return;
+    const data = JSON.stringify({ mode, codes });
+    window.__lastSend = data;                       // để kiểm thử ngoài Telegram
+    if (tg && tg.sendData) { tg.sendData(data); }   // Telegram gửi về bot rồi tự đóng máy quét
+    else { setStatus("Đã tạo dữ liệu gửi (đang chạy ngoài Telegram)", "ok"); }
+  }
+  $("sendbtn").onclick = send;
+  if (tg && tg.MainButton) tg.MainButton.onClick(send);
+
+  // ---------- camera + giải mã ----------
+  const video = $("video");
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  let detector = null, zxing = null;
+
+  async function pickEngine() {
+    if ("BarcodeDetector" in window) {
+      try {
+        const want = ["code_128", "qr_code", "code_39", "ean_13", "itf", "codabar", "data_matrix"];
+        const have = await BarcodeDetector.getSupportedFormats();
+        const fm = want.filter(f => have.includes(f));
+        if (fm.length) { detector = new BarcodeDetector({ formats: fm }); $("engine").textContent = "máy quét nhanh"; return; }
+      } catch (e) {}
+    }
+    await new Promise((ok, bad) => {               // máy không có bộ quét sẵn (iPhone…) -> nạp ZXing
+      const s = document.createElement("script");
+      s.src = "https://unpkg.com/@zxing/library@0.21/umd/index.min.js";
+      s.onload = ok; s.onerror = bad; document.head.append(s);
+    });
+    const Z = window.ZXing;
+    const hints = new Map();
+    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.QR_CODE,
+      Z.BarcodeFormat.CODE_39, Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.ITF]);
+    hints.set(Z.DecodeHintType.TRY_HARDER, true);
+    zxing = new Z.MultiFormatReader(); zxing.setHints(hints);
+    $("engine").textContent = "máy quét ZXing";
+  }
+
+  async function scanOnce() {
+    if (video.readyState < 2 || !video.videoWidth) return;
+    // cắt vùng giữa khung (nhanh hơn, ít nhận nhầm mã khác)
+    const vw = video.videoWidth, vh = video.videoHeight;
+    const sw = Math.round(vw * 0.9), sh = Math.round(vh * 0.5);
+    canvas.width = sw; canvas.height = sh;
+    ctx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, sw, sh);
+    if (detector) {
+      const found = await detector.detect(canvas);
+      for (const f of found) addCode(f.rawValue, true);
+      return;
+    }
+    if (zxing) {
+      const Z = window.ZXing;
+      try {
+        const src = new Z.HTMLCanvasElementLuminanceSource(canvas);
+        const res = zxing.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(src)));
+        if (res) addCode(res.getText(), true);
+      } catch (e) { /* khung này chưa có mã */ }
+    }
+  }
+
+  async function loop() {
+    try { await scanOnce(); } catch (e) {}
+    setTimeout(loop, detector ? 120 : 200);
+  }
+
+  async function start() {
+    render();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      video.srcObject = stream;
+      track = stream.getVideoTracks()[0];
+      await video.play().catch(() => {});
+      setStatus("Đưa mã vạch / QR vào khung xanh");
+    } catch (e) {
+      setStatus("Không mở được camera – cho phép quyền Camera cho Telegram, hoặc gõ tay mã bên dưới.", "err");
+      $("engine").textContent = "không có camera";
+      return;
+    }
+    try { await pickEngine(); } catch (e) { setStatus("Không nạp được bộ quét – kiểm tra mạng, hoặc gõ tay mã.", "err"); return; }
+    loop();
+  }
+
+  $("torch").onclick = async () => {
+    if (!track) return;
+    try { torchOn = !torchOn; await track.applyConstraints({ advanced: [{ torch: torchOn }] }); }
+    catch (e) { setStatus("Máy này không bật đèn được từ trình quét", "err"); }
+  };
+
+  window.__scanner = { addCode, get codes() { return codes.slice(); }, get mode() { return mode; } };   // cho kiểm thử
+  start();
+})();
+</script>
+</body>
+</html>
